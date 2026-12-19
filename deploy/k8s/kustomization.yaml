@@ -1,0 +1,31 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: roderick-shop
+
+resources:
+  - configmap.yaml
+  - catalog.yaml
+  - cart.yaml
+  - payments-mock.yaml
+  - checkout.yaml
+  - storefront.yaml
+  - ingress.yaml
+  - hpa.yaml
+  - pdb.yaml
+
+images:
+  - name: ghcr.io/rokbot/mercadito-shop/catalog
+    newName: ghcr.io/rokbot/mercadito-shop/catalog
+    newTag: latest
+  - name: ghcr.io/rokbot/mercadito-shop/cart
+    newName: ghcr.io/rokbot/mercadito-shop/cart
+    newTag: latest
+  - name: ghcr.io/rokbot/mercadito-shop/checkout
+    newName: ghcr.io/rokbot/mercadito-shop/checkout
+    newTag: latest
+  - name: ghcr.io/rokbot/mercadito-shop/storefront
+    newName: ghcr.io/rokbot/mercadito-shop/storefront
+    newTag: latest
+  - name: ghcr.io/rokbot/mercadito-shop/payments-mock
+    newName: ghcr.io/rokbot/mercadito-shop/payments-mock
+    newTag: latest

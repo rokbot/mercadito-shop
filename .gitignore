@@ -2,3 +2,6 @@ bin/
 *.test
 *.out
 .env
+
+# private infra mananaged by sre team
+.infra

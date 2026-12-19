@@ -1,0 +1,20 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: storefront
+  labels:
+    app: storefront
+    app.kubernetes.io/part-of: mercadito-shop
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: shop.78.47.242.92.sslip.io
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: storefront
+                port:
+                  number: 8080

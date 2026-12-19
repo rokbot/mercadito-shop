@@ -1,0 +1,35 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: shop-config
+  labels:
+    app.kubernetes.io/part-of: mercadito-shop
+data:
+  # internal service URLs
+  CATALOG_URL: "http://catalog:8081"
+  CART_URL: "http://cart:8082"
+  CHECKOUT_URL: "http://checkout:8083"
+  PAYMENTS_URL: "http://payments-mock:8084"
+
+  # catalog
+  WARMUP_SECONDS: "45"
+  THUMB_CACHE_MAX_MB: "64"
+  SEED_PRODUCTS: "500"
+
+  # cart: use redis so carts survive pod restarts / scaling
+  CART_STORE: "redis"
+  CART_TTL: "24h"
+
+  # checkout
+  DB_MAX_CONNS: "2"
+  PAYMENT_TIMEOUT_MS: "30000"
+  PAYMENT_RETRIES: "1"
+  PAYMENT_BACKOFF_MS: "100"
+
+  # graceful shutdown: keep serving during endpoint removal
+  SHUTDOWN_DRAIN_SECONDS: "10"
+
+  # payments-mock defaults (safe/fast)
+  PAYMENT_LATENCY_MS: "50"
+  PAYMENT_JITTER_MS: "0"
+  PAYMENT_FAILURE_RATE: "0"
