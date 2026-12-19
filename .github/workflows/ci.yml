@@ -1,0 +1,180 @@
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: shop-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_PREFIX: ghcr.io/${{ github.repository_owner }}/mercadito-shop
+
+jobs:
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Unit tests
+        run: go test -race -count=1 -short ./...
+
+  build-and-push:
+    name: Build and push images
+    runs-on: ubuntu-latest
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [storefront, catalog, cart, checkout, payments-mock]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE_PREFIX }}/${{ matrix.service }}
+          tags: |
+            type=sha,format=long,prefix=
+            type=sha,format=short
+            type=raw,value=latest
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          build-args: |
+            SERVICE=${{ matrix.service }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+          provenance: false
+
+      - name: Make GHCR package public (best-effort)
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OWNER: ${{ github.repository_owner }}
+          SERVICE: ${{ matrix.service }}
+        run: |
+          # Fork packages default to private; make public so cluster can pull without extra credentials.
+          # If this fails (token scope / API), the deploy job creates an imagePullSecret fallback.
+          pkg="mercadito-shop%2F${SERVICE}"
+          gh api --method PUT             -H "Accept: application/vnd.github+json"             "/users/${OWNER}/packages/container/${pkg}/visibility"             -f visibility=public ||           gh api --method PUT             -H "Accept: application/vnd.github+json"             "/orgs/${OWNER}/packages/container/${pkg}/visibility"             -f visibility=public || true
+
+  deploy:
+    name: Deploy to Kubernetes
+    runs-on: ubuntu-latest
+    needs: build-and-push
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    environment:
+      name: roderick-shop
+      url: http://shop.78.47.242.92.sslip.io
+    permissions:
+      contents: read
+      packages: read
+    env:
+      NAMESPACE: roderick-shop
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure kubectl
+        env:
+          KUBECONFIG_SHOP_B64: ${{ secrets.KUBECONFIG_SHOP_B64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "${KUBECONFIG_SHOP_B64:-}" ]; then
+            echo "KUBECONFIG_SHOP_B64 secret is not set" >&2
+            exit 1
+          fi
+          mkdir -p "$HOME/.kube"
+          echo "$KUBECONFIG_SHOP_B64" | base64 -d > "$HOME/.kube/config"
+          chmod 600 "$HOME/.kube/config"
+          echo "KUBECONFIG=$HOME/.kube/config" >> "$GITHUB_ENV"
+          kubectl version --client
+          kubectl -n "$NAMESPACE" get pods
+
+      - name: Ensure GHCR pull secret
+        env:
+          # Prefer a PAT with read:packages (works for private fork packages). Falls back to GITHUB_TOKEN.
+          GHCR_USER: ${{ secrets.GHCR_PULL_USER || github.actor }}
+          GHCR_TOKEN: ${{ secrets.GHCR_PULL_TOKEN || secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          kubectl -n "$NAMESPACE" create secret docker-registry ghcr-pull \
+            --docker-server=ghcr.io \
+            --docker-username="$GHCR_USER" \
+            --docker-password="$GHCR_TOKEN" \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+      - name: Apply manifests (config/infra)
+        run: |
+          set -euo pipefail
+          kubectl apply -k deploy/k8s
+
+      - name: Set images to commit SHA
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_SHA}"
+          for svc in storefront catalog cart checkout payments-mock; do
+            kubectl -n "$NAMESPACE" set image deployment/$svc \
+              $svc=${IMAGE_PREFIX}/$svc:${TAG}
+          done
+
+      - name: Run migration (immutable Job -> recreate)
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_SHA}"
+          kubectl -n "$NAMESPACE" delete job catalog-migrate --ignore-not-found --wait=true
+          sed "s|image: ghcr.io/rokbot/mercadito-shop/catalog:latest|image: ${IMAGE_PREFIX}/catalog:${TAG}|" deploy/k8s/migrate-job.yaml | kubectl apply -f -
+
+      - name: Wait for migration
+        run: |
+          set -euo pipefail
+          kubectl -n "$NAMESPACE" wait --for=condition=complete job/catalog-migrate --timeout=300s
+          kubectl -n "$NAMESPACE" logs job/catalog-migrate --tail=100 || true
+
+      - name: Rollout status (zero-downtime)
+        run: |
+          set -euo pipefail
+          for svc in storefront catalog cart checkout payments-mock; do
+            kubectl -n "$NAMESPACE" rollout status deployment/$svc --timeout=300s
+          done
+
+      - name: Smoke test
+        run: |
+          set -euo pipefail
+          kubectl -n "$NAMESPACE" get pods -o wide
+          kubectl -n "$NAMESPACE" get ingress storefront
+          # In-cluster/public smoke check via ingress host
+          code=$(curl -s -o /tmp/shop.html -w "%{http_code}" http://shop.78.47.242.92.sslip.io/)
+          echo "shop HTTP $code"
+          test "$code" = "200"
