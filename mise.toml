@@ -1,0 +1,46 @@
+[tools]
+go = "1.27.4"
+kubectl = "latest"
+k6 = "latest"
+
+[env]
+KUBECONFIG = "{{config_root}}/.infra/kubeconfig-interactive.yaml"
+NAMESPACE = "roderick-shop"
+BASE_URL = "http://shop.78.47.242.92.sslip.io"
+
+[tasks.test]
+description = "Run unit tests (race)"
+run = "go test -race -count=1 -short ./..."
+
+[tasks.vet]
+description = "Go vet"
+run = "go vet ./..."
+
+[tasks.k8s-apply]
+description = "Apply k8s manifests (kustomize)"
+run = "kubectl -n $NAMESPACE apply -k deploy/k8s"
+
+[tasks.k8s-status]
+description = "Show shop pods/services/ingress/hpa/pdb"
+run = "kubectl -n $NAMESPACE get pods,svc,ingress,hpa,pdb -o wide"
+
+[tasks.k8s-logs]
+description = "Tail logs for a service (usage: mise run k8s-logs -- catalog)"
+run = "kubectl -n $NAMESPACE logs -l app=${1:-storefront} --tail=100 -f"
+
+[tasks.traffic]
+description = "Generate browse/cart/checkout traffic (env: BASE_URL,DURATION_SECONDS,CONCURRENCY)"
+run = "bash scripts/traffic.sh"
+
+[tasks.traffic-k6]
+description = "Run k6 load test (env: BASE_URL,VUS,DURATION)"
+run = "k6 run scripts/k6/shop.js"
+
+[tasks.smoke]
+description = "Quick smoke check against the public URL"
+run = """
+set -euo pipefail
+curl -sS -o /dev/null -w "home=%{http_code}\\n" "$BASE_URL/"
+curl -sS -o /dev/null -w "search=%{http_code}\\n" "$BASE_URL/search?q=shirt"
+curl -sS -o /dev/null -w "product=%{http_code}\\n" "$BASE_URL/product/1"
+"""
